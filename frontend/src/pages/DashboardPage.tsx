@@ -1,22 +1,32 @@
 import { useCallback, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
+  GitMerge,
+  Globe,
   Loader2,
   Play,
   RotateCcw,
   SlidersHorizontal,
 } from "lucide-react";
+import { ExoplanetModal } from "../components/ExoplanetModal";
+import { CoreEnrichmentMeter } from "../components/lab/CoreEnrichmentMeter";
+import { ParameterAttributionCard } from "../components/lab/ParameterAttributionCard";
+import { AdvancedAnglesSection } from "../components/lab/AdvancedAnglesSection";
+import { CopyShareLinkButton } from "../components/lab/CopyShareLinkButton";
 import { SliderRow } from "../components/lab/CollisionLab";
 import { PhaseSpacePlot } from "../components/physics/PhaseSpacePlot";
 import { CollisionViewport3D } from "../components/three/CollisionViewport3D";
 import { useCollisionSimulation } from "../hooks/useCollisionSimulation";
-import type { PredictRequest, PredictResponse } from "../types/api";
+import { getPresetShortLabel } from "../lib/presets";
+import type { ExoplanetRecord, PredictRequest, PredictResponse } from "../types/api";
 
 interface SimulationRunEntry {
   id: string;
   timestamp: string;
   source: string;
+  chainIndex: number | null;
   inputs: PredictRequest;
   result: PredictResponse;
 }
@@ -32,22 +42,18 @@ const REGIME_PILL_STYLES: Record<string, string> = {
     "bg-[#FF3B30]/12 text-[#C41E16] border-[#FF3B30]/25",
 };
 
-const PRESET_SHORT_LABELS: Record<string, string> = {
-  "theia-impact": "Theia Impact",
-  "mercury-mantle-stripping": "Mercury Strip",
-  "super-earth-disruption": "Super-Earth",
-  "gentle-accretion": "Gentle Merger",
-};
-
 export function DashboardPage() {
   const [history, setHistory] = useState<SimulationRunEntry[]>([]);
+  const [exoplanetModalOpen, setExoplanetModalOpen] = useState<boolean>(false);
+  const [importedExoplanet, setImportedExoplanet] = useState<ExoplanetRecord | null>(null);
 
   const handlePredictSuccess = useCallback(
     (
       input: PredictRequest,
       result: PredictResponse,
       sourceLabel: string,
-      isSimulatedRun: boolean
+      isSimulatedRun: boolean,
+      runChainIndex: number | null
     ) => {
       if (!isSimulatedRun) return;
 
@@ -59,6 +65,7 @@ export function DashboardPage() {
           second: "2-digit",
         }),
         source: sourceLabel,
+        chainIndex: runChainIndex,
         inputs: { ...input },
         result,
       };
@@ -81,11 +88,13 @@ export function DashboardPage() {
     error,
     simRunId,
     simPhase,
+    chainIndex,
     setSimPhase,
     updateParam,
     selectPreset,
     simulateImpact,
     reloadParamsAndSimulate,
+    chainRemnantToNextTarget,
   } = sim;
 
   const totalMass = params.target_mass + params.projectile_mass;
@@ -94,6 +103,12 @@ export function DashboardPage() {
   const topProb = prediction
     ? (prediction.regime_probabilities[prediction.regime] ?? 0) * 100
     : 0;
+  const canChainRemnant =
+    simPhase === "post_impact" &&
+    !isPredicting &&
+    prediction !== null &&
+    prediction.regime !== "Catastrophic Disruption" &&
+    prediction.largest_remnant_mass >= 0.05;
 
   const exportCsv = () => {
     if (history.length === 0) return;
@@ -104,10 +119,19 @@ export function DashboardPage() {
       "Projectile_Mass_M_earth",
       "Impact_Velocity_kms",
       "Impact_Angle_deg",
+      "Orbital_Inclination_deg",
+      "Target_Obliquity_deg",
+      "Projectile_Obliquity_deg",
+      "Target_Spin_Crit",
+      "Target_Core_Fraction",
+      "Projectile_Core_Fraction",
       "Regime",
       "Largest_Remnant_M_earth",
       "Second_Remnant_M_earth",
       "Debris_Fraction",
+      "Post_Impact_Core_Fraction",
+      "Net_Angular_Momentum_Ratio",
+      "Super_Mercury_Candidate",
       "Escape_Velocity_kms",
       "Normalized_Velocity_v_vesc",
       "Impact_Parameter_b",
@@ -120,10 +144,22 @@ export function DashboardPage() {
       item.inputs.projectile_mass.toFixed(3),
       item.inputs.impact_velocity_kms.toFixed(2),
       item.inputs.impact_angle_deg.toFixed(1),
+      item.inputs.orbital_inclination_deg.toFixed(1),
+      item.inputs.target_obliquity_deg.toFixed(1),
+      item.inputs.projectile_obliquity_deg.toFixed(1),
+      item.inputs.target_spin_crit.toFixed(2),
+      item.inputs.target_core_fraction.toFixed(2),
+      item.inputs.projectile_core_fraction.toFixed(2),
       `"${item.result.regime}"`,
       item.result.largest_remnant_mass.toFixed(4),
       item.result.second_remnant_mass.toFixed(4),
       item.result.debris_mass_fraction.toFixed(4),
+      (
+        item.result.post_impact_core_fraction ??
+        item.result.largest_remnant_iron_fraction
+      ).toFixed(4),
+      item.result.net_angular_momentum_ratio.toFixed(4),
+      item.result.super_mercury_candidate ? "true" : "false",
       item.result.escape_velocity_kms.toFixed(3),
       item.result.v_mutual.toFixed(4),
       item.result.impact_parameter_b.toFixed(4),
@@ -153,8 +189,14 @@ export function DashboardPage() {
                 Mission Control
               </h1>
             </div>
-            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-[#6E6E73] border border-black/[0.06]">
-              XGBoost
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-medium border ${
+                chainIndex !== null
+                  ? "bg-[#0071E3]/10 text-[#0071E3] border-[#0071E3]/25 font-semibold"
+                  : "bg-white text-[#6E6E73] border-black/[0.06]"
+              }`}
+            >
+              {chainIndex !== null ? `Chain #${chainIndex}` : "XGBoost"}
             </span>
           </div>
 
@@ -188,14 +230,16 @@ export function DashboardPage() {
             <div className="grid grid-cols-2 gap-1.5 pt-1">
               {presets.map((preset) => {
                 const active = preset.id === activePresetId;
-                const shortLabel =
-                  PRESET_SHORT_LABELS[preset.id] ?? preset.name.split(" (")[0];
+                const shortLabel = getPresetShortLabel(preset);
                 return (
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() => selectPreset(preset)}
-                    className={`whitespace-nowrap rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition-colors border ${
+                    onClick={() => {
+                      setImportedExoplanet(null);
+                      selectPreset(preset);
+                    }}
+                    className={`min-w-0 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors border ${
                       active
                         ? "bg-white text-[#1D1D1F] border-black/[0.08] shadow-sm"
                         : "bg-transparent text-[#6E6E73] border-transparent hover:bg-white/60 hover:text-[#1D1D1F]"
@@ -207,6 +251,33 @@ export function DashboardPage() {
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setExoplanetModalOpen(true)}
+              className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-white hover:bg-[#FFFFFF] border border-black/[0.08] px-3 py-2 text-[12px] font-medium text-[#0071E3] shadow-sm transition-colors"
+            >
+              <Globe className="h-3.5 w-3.5 shrink-0" />
+              <span>Import NASA Exoplanet</span>
+            </button>
+
+            {importedExoplanet && (
+              <div className="rounded-xl bg-white border border-[#0071E3]/25 px-3 py-2 text-[11px] space-y-0.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold text-[#1D1D1F] truncate">
+                    {importedExoplanet.pl_name}
+                  </span>
+                  <span className="tabular-nums font-semibold text-[#0071E3]">
+                    {importedExoplanet.pl_bmasse.toFixed(2)} M⊕
+                  </span>
+                </div>
+                <p className="text-[#6E6E73] truncate">
+                  Host: {importedExoplanet.hostname}
+                  {importedExoplanet.pl_rade !== null ? ` · ${importedExoplanet.pl_rade.toFixed(2)} R⊕` : ""}
+                  {importedExoplanet.sy_dist !== null ? ` · ${importedExoplanet.sy_dist.toFixed(1)} pc` : ""}
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Parameter Sliders */}
@@ -259,6 +330,11 @@ export function DashboardPage() {
               decimals={0}
               onChange={(v) => updateParam("impact_angle_deg", v)}
             />
+            <AdvancedAnglesSection
+              idPrefix="dash"
+              params={params}
+              onUpdateParam={updateParam}
+            />
           </div>
         </div>
 
@@ -289,6 +365,8 @@ export function DashboardPage() {
             )}
           </button>
 
+          <CopyShareLinkButton params={params} className="w-full h-9 text-[12px]" />
+
           <div className="flex items-center justify-between text-[11px] text-[#6E6E73]">
             <span className="inline-flex items-center gap-1.5">
               <CheckCircle2
@@ -308,33 +386,44 @@ export function DashboardPage() {
       </aside>
 
       {/* Main Workspace (bg-[#FFFFFF]) */}
-      <main className="flex-1 bg-white p-4 sm:p-5 lg:overflow-y-auto flex flex-col gap-4">
+      <main className="flex-1 min-w-0 bg-white p-4 sm:p-5 lg:overflow-y-auto flex flex-col gap-4">
         {/* Top KPI Strip: 4 Crisp Metric Cards */}
         <section
           aria-label="Key telemetry metrics"
-          className="grid grid-cols-2 xl:grid-cols-4 gap-3.5"
+          className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5"
         >
-          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
-            <p className="text-[11px] font-medium text-[#6E6E73]">
-              Predicted Outcome
-            </p>
+          <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium text-[#6E6E73]">
+                Predicted Outcome
+              </p>
+              {prediction?.is_extrapolated && (
+                <span
+                  title="Input exceeds SPH training bounds (γ > 1.0 or v/v_esc > 25)"
+                  className="inline-flex items-center gap-1 rounded-full bg-[#FF9F0A]/14 text-[#A85A00] border border-[#FF9F0A]/30 px-2 py-0.5 text-[10px] font-semibold"
+                >
+                  <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                  <span>Extrapolated Bounds</span>
+                </span>
+              )}
+            </div>
             <div className="mt-1.5 flex items-center justify-between gap-2">
               <p className="truncate text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
                 {prediction?.regime ?? "—"}
               </p>
               {prediction && (
-                <span className="tabular-nums text-[12px] font-semibold text-[#0071E3]">
+                <span className="shrink-0 tabular-nums text-[12px] font-semibold text-[#0071E3]">
                   {topProb.toFixed(1)}%
                 </span>
               )}
             </div>
           </div>
 
-          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+          <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
             <p className="text-[11px] font-medium text-[#6E6E73]">
               Largest Remnant Mass
             </p>
-            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
               <p className="tabular-nums text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
                 {prediction ? `${largestRemnant.toFixed(3)} M⊕` : "—"}
               </p>
@@ -344,13 +433,23 @@ export function DashboardPage() {
                   : ""}
               </span>
             </div>
+            {canChainRemnant && (
+              <button
+                type="button"
+                onClick={chainRemnantToNextTarget}
+                className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] px-2.5 py-1.5 text-[11px] font-medium text-white shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
+              >
+                <GitMerge className="h-3.5 w-3.5 shrink-0" />
+                <span>Chain Remnant → Next Target</span>
+              </button>
+            )}
           </div>
 
-          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+          <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
             <p className="text-[11px] font-medium text-[#6E6E73]">
               Ejected Debris %
             </p>
-            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
               <p className="tabular-nums text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
                 {prediction ? `${debrisPct.toFixed(1)}%` : "—"}
               </p>
@@ -362,11 +461,11 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+          <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
             <p className="text-[11px] font-medium text-[#6E6E73]">
               Energy Ratio v / v_esc
             </p>
-            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
               <p className="tabular-nums text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
                 {prediction ? `${prediction.v_mutual.toFixed(3)}×` : "—"}
               </p>
@@ -381,7 +480,7 @@ export function DashboardPage() {
 
         {/* Middle Split Row: 3D Collision Viewport (60%) + Live Phase Space Plot (40%) */}
         <section className="grid grid-cols-1 lg:grid-cols-10 gap-4 items-stretch">
-          <div className="lg:col-span-6 rounded-3xl overflow-hidden border border-black/[0.08] bg-[#0B0D14] min-h-[380px]">
+          <div className="lg:col-span-6 rounded-3xl overflow-hidden border border-black/[0.08] bg-[#0B0D14] min-h-[300px] sm:min-h-[380px]">
             <CollisionViewport3D
               params={params}
               prediction={prediction}
@@ -391,11 +490,40 @@ export function DashboardPage() {
             />
           </div>
 
-          <div className="lg:col-span-4 rounded-3xl bg-[#F5F5F7] border border-black/[0.06] p-4 flex flex-col justify-center">
+          <div className="lg:col-span-4 rounded-3xl bg-[#F5F5F7] border border-black/[0.06] p-4 flex flex-col justify-between gap-4">
             <PhaseSpacePlot
               params={params}
               prediction={prediction}
               compact
+            />
+
+            <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5 space-y-3">
+              <CoreEnrichmentMeter
+                ironFraction={
+                  prediction?.post_impact_core_fraction ??
+                  prediction?.largest_remnant_iron_fraction ??
+                  null
+                }
+                initialCoreFraction={params.target_core_fraction}
+                isSuperMercury={prediction?.super_mercury_candidate ?? false}
+                compact
+              />
+
+              <div className="flex items-center justify-between pt-2.5 border-t border-black/[0.06] text-[11px]">
+                <span className="font-medium text-[#6E6E73]">
+                  Net Angular Momentum (L_net / L_crit)
+                </span>
+                <span className="tabular-nums font-semibold text-[#1D1D1F]">
+                  {prediction
+                    ? prediction.net_angular_momentum_ratio.toFixed(3)
+                    : "—"}
+                </span>
+              </div>
+            </div>
+
+            <ParameterAttributionCard
+              attributions={prediction?.feature_attributions}
+              regime={prediction?.regime}
             />
           </div>
         </section>
@@ -461,8 +589,15 @@ export function DashboardPage() {
                         <td className="py-2.5 px-3.5 tabular-nums text-[#6E6E73] whitespace-nowrap">
                           {entry.timestamp}
                         </td>
-                        <td className="py-2.5 px-3.5 font-medium text-[#1D1D1F] max-w-[190px] truncate">
-                          {entry.source}
+                        <td className="py-2.5 px-3.5 font-medium text-[#1D1D1F] max-w-[220px]">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {entry.chainIndex !== null && (
+                              <span className="shrink-0 inline-flex items-center rounded-full bg-[#0071E3]/10 text-[#0071E3] border border-[#0071E3]/20 px-2 py-0.5 text-[10px] font-semibold">
+                                Chain #{entry.chainIndex}
+                              </span>
+                            )}
+                            <span className="truncate">{entry.source}</span>
+                          </div>
                         </td>
                         <td className="py-2.5 px-3.5 tabular-nums text-[#1D1D1F] whitespace-nowrap">
                           {entry.inputs.target_mass.toFixed(2)} M⊕ ·{" "}
@@ -489,7 +624,8 @@ export function DashboardPage() {
                             onClick={() =>
                               reloadParamsAndSimulate(
                                 entry.inputs,
-                                entry.source
+                                entry.source,
+                                entry.chainIndex
                               )
                             }
                             className="inline-flex items-center gap-1 rounded-full bg-[#F5F5F7] hover:bg-[#E5E5EA] px-2.5 py-1 text-[11px] font-medium text-[#0071E3] transition-colors"
@@ -507,6 +643,18 @@ export function DashboardPage() {
           </div>
         </section>
       </main>
+      <ExoplanetModal
+        open={exoplanetModalOpen}
+        onClose={() => setExoplanetModalOpen(false)}
+        onSelectPlanet={(planet) => {
+          setImportedExoplanet(planet);
+          const clampedMass = Number(Math.min(10.0, Math.max(0.1, planet.pl_bmasse)).toFixed(2));
+          updateParam("target_mass", clampedMass);
+          if (planet.is_super_mercury_candidate) {
+            updateParam("target_core_fraction", 0.55);
+          }
+        }}
+      />
     </div>
   );
 }

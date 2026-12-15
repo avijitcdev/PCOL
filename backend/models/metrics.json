@@ -1,17 +1,27 @@
 {
-  "dataset_row_count": 13794,
-  "train_row_count": 11035,
-  "validation_row_count": 2759,
+  "dataset_row_count": 20842,
+  "dataset_files": [
+    "datasetC.csv",
+    "datasetL.csv",
+    "datasetS.csv"
+  ],
+  "train_row_count": 16673,
+  "validation_row_count": 4169,
   "features": [
     "M_tar",
     "gamma",
     "b",
-    "v_mutual"
+    "v_mutual",
+    "target_core_fraction",
+    "projectile_core_fraction",
+    "target_spin_crit",
+    "spin_orbit_alignment"
   ],
   "regression_targets": [
     "largest_remnant_mass",
     "second_remnant_mass",
-    "debris_mass_fraction"
+    "debris_mass_fraction",
+    "post_impact_core_fraction"
   ],
   "regime_classes": [
     "Catastrophic Disruption",
@@ -19,12 +29,13 @@
     "Partial Accretion",
     "Perfect Merger"
   ],
-  "validation_accuracy": 0.962305,
+  "validation_accuracy": 0.967378,
   "r2_scores": {
-    "overall_mean": 0.947069,
-    "largest_remnant_mass": 0.976376,
-    "second_remnant_mass": 0.873222,
-    "debris_mass_fraction": 0.991606
+    "overall_mean": 0.898948,
+    "largest_remnant_mass": 0.98059,
+    "second_remnant_mass": 0.840697,
+    "debris_mass_fraction": 0.994107,
+    "post_impact_core_fraction": 0.780397
   },
-  "trained_at_utc": "2026-12-13T10:11:25.833704+00:00"
+  "trained_at_utc": "2026-12-13T15:01:18.932773+00:00"
 }

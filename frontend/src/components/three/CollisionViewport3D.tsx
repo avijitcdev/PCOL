@@ -1,7 +1,7 @@
 import { Component, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Line, OrbitControls, Stars } from "@react-three/drei";
-import { RotateCcw } from "lucide-react";
+import { Layers, RotateCcw } from "lucide-react";
 import * as THREE from "three";
 import type { PredictRequest, PredictResponse } from "../../types/api";
 import type { SimulationPhase } from "../../hooks/useCollisionSimulation";
@@ -113,6 +113,7 @@ const DEBRIS_COUNT = 160;
 
 interface SceneProps extends CollisionViewport3DProps {
   replayNonce: number;
+  cutaway: boolean;
 }
 
 function CollisionScene({
@@ -120,16 +121,67 @@ function CollisionScene({
   prediction,
   simRunId,
   replayNonce,
+  cutaway,
   onPhaseChange,
 }: SceneProps) {
-  const targetRef = useRef<THREE.Mesh>(null);
-  const projectileRef = useRef<THREE.Mesh>(null);
+  const { camera, size } = useThree();
+  const hasFramedRef = useRef(false);
+
+  useEffect(() => {
+    if (hasFramedRef.current || size.height === 0) return;
+    hasFramedRef.current = true;
+    const aspect = size.width / size.height;
+    if (aspect < 1.15) {
+      const zoomFactor = 1.15 / Math.max(0.7, aspect);
+      camera.position.z = 9.6 * zoomFactor;
+      camera.updateProjectionMatrix();
+    }
+  }, [camera, size.width, size.height]);
+
+  const targetRef = useRef<THREE.Group>(null);
+  const projectileRef = useRef<THREE.Group>(null);
+  const targetSpinRef = useRef<THREE.Group>(null);
+  const projectileSpinRef = useRef<THREE.Group>(null);
+  const targetCoreRef = useRef<THREE.Mesh>(null);
+  const projectileCoreRef = useRef<THREE.Mesh>(null);
   const shockwaveRef = useRef<THREE.Mesh>(null);
   const accretionRingRef = useRef<THREE.Mesh>(null);
   const debrisRef = useRef<THREE.InstancedMesh>(null);
 
   const targetMatRef = useRef<THREE.MeshStandardMaterial>(null);
   const projectileMatRef = useRef<THREE.MeshStandardMaterial>(null);
+
+  const initialCoreFraction = useMemo(
+    () => THREE.MathUtils.clamp(params.target_core_fraction ?? 0.3, 0.05, 0.95),
+    [params.target_core_fraction]
+  );
+
+  const projectileCoreFraction = useMemo(
+    () =>
+      THREE.MathUtils.clamp(params.projectile_core_fraction ?? 0.3, 0.05, 0.95),
+    [params.projectile_core_fraction]
+  );
+
+  const postImpactCoreFraction = useMemo(() => {
+    const serverCore =
+      prediction?.post_impact_core_fraction ??
+      prediction?.largest_remnant_iron_fraction;
+    if (serverCore !== undefined) {
+      return THREE.MathUtils.clamp(serverCore, 0.05, 0.98);
+    }
+    if (!prediction) return initialCoreFraction;
+    const strippingBoost =
+      1 / Math.max(0.32, 1 - prediction.debris_mass_fraction * 0.65);
+    return THREE.MathUtils.clamp(
+      initialCoreFraction * strippingBoost,
+      initialCoreFraction,
+      0.85
+    );
+  }, [prediction, initialCoreFraction]);
+
+  const animatedCoreRatioRef = useRef<number>(
+    THREE.MathUtils.clamp(Math.cbrt(initialCoreFraction), 0.28, 0.95)
+  );
 
   const targetTextures = useMemo(
     () => createRockyMoltenTexture("#3B4254", "#6B5B53", "#FF6B2B"),
@@ -155,29 +207,51 @@ function CollisionScene({
     [params.impact_angle_deg]
   );
 
+  const inclinationRad = useMemo(
+    () => THREE.MathUtils.degToRad(params.orbital_inclination_deg ?? 0),
+    [params.orbital_inclination_deg]
+  );
+
+  const targetObliquityRad = useMemo(
+    () => THREE.MathUtils.degToRad(params.target_obliquity_deg ?? 0),
+    [params.target_obliquity_deg]
+  );
+
+  const projectileObliquityRad = useMemo(
+    () => THREE.MathUtils.degToRad(params.projectile_obliquity_deg ?? 0),
+    [params.projectile_obliquity_deg]
+  );
+
   // Vertical offset proportional to sin(theta) = b
   const contactY = useMemo(
     () => Math.sin(impactAngleRad) * (rTarget + rProjectile) * 0.9,
     [impactAngleRad, rTarget, rProjectile]
   );
 
-  const startPos = useMemo(
-    () => new THREE.Vector3(-4.9, contactY * 1.45 + 0.2, 0.35),
-    [contactY]
-  );
   const contactPos = useMemo(
     () => new THREE.Vector3(-(rTarget * 0.42), contactY, 0),
     [rTarget, contactY]
   );
 
+  // Tilt the incoming trajectory plane around the X-axis by orbital_inclination_deg
+  const startPos = useMemo(() => {
+    const dy = contactY * 0.45 + 0.2;
+    const dz = 0.35;
+    const tiltedY = dy * Math.cos(inclinationRad) - dz * Math.sin(inclinationRad);
+    const tiltedZ = dy * Math.sin(inclinationRad) + dz * Math.cos(inclinationRad);
+    return new THREE.Vector3(-4.9, contactY + tiltedY, tiltedZ);
+  }, [contactY, inclinationRad]);
+
   const approachCurve = useMemo(() => {
+    const midDy = contactY * 0.24 + 0.14;
+    const midDz = 0.16;
     const mid = new THREE.Vector3(
       (startPos.x + contactPos.x) * 0.5,
-      contactY * 1.24 + 0.14,
-      0.16
+      contactY + midDy * Math.cos(inclinationRad) - midDz * Math.sin(inclinationRad),
+      midDy * Math.sin(inclinationRad) + midDz * Math.cos(inclinationRad)
     );
     return new THREE.QuadraticBezierCurve3(startPos, mid, contactPos);
-  }, [startPos, contactPos, contactY]);
+  }, [startPos, contactPos, contactY, inclinationRad]);
 
   const trajectoryPoints = useMemo(
     () =>
@@ -256,9 +330,58 @@ function CollisionScene({
 
     if (!target || !projectile) return;
 
-    // Gentle idle spin
-    target.rotation.y += dt * 0.18;
-    projectile.rotation.y += dt * 0.28;
+    // Speed-scaled approach duration (faster velocity = brisker impact)
+    const approachDuration = THREE.MathUtils.clamp(
+      1.35 - (params.impact_velocity_kms - 5) * 0.011,
+      0.65,
+      1.35
+    );
+
+    const isPostImpact = state.active && state.elapsed >= approachDuration;
+    const desiredCoreFrac = isPostImpact
+      ? postImpactCoreFraction
+      : initialCoreFraction;
+    const desiredCoreRatio = THREE.MathUtils.clamp(
+      Math.cbrt(desiredCoreFrac),
+      0.28,
+      0.95
+    );
+    animatedCoreRatioRef.current = THREE.MathUtils.lerp(
+      animatedCoreRatioRef.current,
+      desiredCoreRatio,
+      1 - Math.exp(-dt * 4.5)
+    );
+
+    if (targetCoreRef.current) {
+      targetCoreRef.current.scale.setScalar(animatedCoreRatioRef.current);
+      targetCoreRef.current.rotation.y += dt * 0.25;
+    }
+    if (projectileCoreRef.current) {
+      const projCoreRatio = THREE.MathUtils.clamp(
+        Math.cbrt(projectileCoreFraction),
+        0.28,
+        0.95
+      );
+      projectileCoreRef.current.scale.setScalar(projCoreRatio);
+      projectileCoreRef.current.rotation.y += dt * 0.3;
+    }
+
+    // Spin planet meshes around their tilted polar axis proportional to target_spin_crit
+    const targetSpinSpeed = 0.15 + (params.target_spin_crit ?? 0) * 2.5;
+    if (targetSpinRef.current) {
+      if (cutaway) {
+        targetSpinRef.current.rotation.y = 0;
+      } else {
+        targetSpinRef.current.rotation.y += dt * targetSpinSpeed;
+      }
+    }
+    if (projectileSpinRef.current) {
+      if (cutaway) {
+        projectileSpinRef.current.rotation.y = 0;
+      } else {
+        projectileSpinRef.current.rotation.y += dt * 0.28;
+      }
+    }
 
     // Reset state when idle (not actively simulating)
     if (!state.active) {
@@ -283,13 +406,6 @@ function CollisionScene({
     }
 
     state.elapsed += dt;
-
-    // Speed-scaled approach duration (faster velocity = brisker impact)
-    const approachDuration = THREE.MathUtils.clamp(
-      1.35 - (params.impact_velocity_kms - 5) * 0.011,
-      0.65,
-      1.35
-    );
 
     if (state.elapsed < approachDuration) {
       const u = state.elapsed / approachDuration;
@@ -409,20 +525,22 @@ function CollisionScene({
       // Both bodies continue onward along deflected trajectories with glowing debris trail
       const travel = postT * (1.35 + params.impact_velocity_kms * 0.025);
       const deflectY = Math.max(0.18, Math.sin(impactAngleRad) * 0.65);
+      const inclinedY = deflectY * Math.cos(inclinationRad);
+      const inclinedZ = deflectY * Math.sin(inclinationRad);
 
       projectile.visible = true;
       projectile.position.set(
         contactPos.x + travel * 1.55,
-        contactPos.y + travel * deflectY * 0.72,
-        -travel * 0.15
+        contactPos.y + travel * inclinedY * 0.72,
+        travel * (inclinedZ * 0.72 - 0.15)
       );
       projectile.scale.setScalar(rProjectile * 0.92);
 
       target.visible = true;
       target.position.set(
         travel * 0.35,
-        -travel * deflectY * 0.25,
-        travel * 0.08
+        -travel * inclinedY * 0.25,
+        -travel * inclinedZ * 0.25 + travel * 0.08
       );
       target.scale.setScalar(rTarget * 0.97);
 
@@ -525,32 +643,193 @@ function CollisionScene({
       />
 
       {/* Target Planet */}
-      <mesh ref={targetRef} position={[0, 0, 0]}>
-        <sphereGeometry args={[1, 48, 48]} />
-        <meshStandardMaterial
-          ref={targetMatRef}
-          map={targetTextures.map}
-          emissiveMap={targetTextures.emissiveMap}
-          emissive="#FF6B2B"
-          emissiveIntensity={0.28}
-          roughness={0.72}
-          metalness={0.14}
-        />
-      </mesh>
+      <group ref={targetRef} position={[0, 0, 0]}>
+        <group rotation={[0, 0, targetObliquityRad]}>
+          {/* Glowing Polar Spin-Axis Rod */}
+          <mesh>
+            <cylinderGeometry args={[0.022, 0.022, 2.75, 16]} />
+            <meshStandardMaterial
+              color="#7DD3FC"
+              emissive="#38BDF8"
+              emissiveIntensity={1.35}
+              transparent
+              opacity={0.86}
+              roughness={0.25}
+            />
+          </mesh>
+          <mesh position={[0, 1.39, 0]}>
+            <coneGeometry args={[0.055, 0.14, 16]} />
+            <meshStandardMaterial
+              color="#BAE6FD"
+              emissive="#38BDF8"
+              emissiveIntensity={1.6}
+              transparent
+              opacity={0.92}
+            />
+          </mesh>
+
+          <group ref={targetSpinRef}>
+            {cutaway ? (
+              <>
+                {/* Silicate Mantle (3/4 cutaway shell opening front-left quadrant) */}
+                <mesh>
+                  <sphereGeometry args={[1, 48, 48, Math.PI / 2, Math.PI * 1.5]} />
+                  <meshStandardMaterial
+                    ref={targetMatRef}
+                    map={targetTextures.map}
+                    emissiveMap={targetTextures.emissiveMap}
+                    emissive="#FF6B2B"
+                    emissiveIntensity={0.28}
+                    roughness={0.72}
+                    metalness={0.14}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                {/* Mantle Cross-Section Slice Caps */}
+                <mesh>
+                  <circleGeometry args={[1, 48, Math.PI / 2, Math.PI]} />
+                  <meshStandardMaterial
+                    color="#8A3B1E"
+                    emissive="#FF5E1A"
+                    emissiveIntensity={0.34}
+                    roughness={0.62}
+                    metalness={0.16}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                <mesh rotation={[0, -Math.PI / 2, 0]}>
+                  <circleGeometry args={[1, 48, -Math.PI / 2, Math.PI]} />
+                  <meshStandardMaterial
+                    color="#7A3218"
+                    emissive="#FF5E1A"
+                    emissiveIntensity={0.28}
+                    roughness={0.62}
+                    metalness={0.16}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                {/* Metallic Iron Core */}
+                <mesh ref={targetCoreRef}>
+                  <sphereGeometry args={[1, 48, 48]} />
+                  <meshStandardMaterial
+                    color="#D8DEE9"
+                    emissive="#F59E0B"
+                    emissiveIntensity={0.32}
+                    metalness={0.88}
+                    roughness={0.22}
+                  />
+                </mesh>
+              </>
+            ) : (
+              <mesh>
+                <sphereGeometry args={[1, 48, 48]} />
+                <meshStandardMaterial
+                  ref={targetMatRef}
+                  map={targetTextures.map}
+                  emissiveMap={targetTextures.emissiveMap}
+                  emissive="#FF6B2B"
+                  emissiveIntensity={0.28}
+                  roughness={0.72}
+                  metalness={0.14}
+                />
+              </mesh>
+            )}
+          </group>
+        </group>
+      </group>
 
       {/* Projectile Planet */}
-      <mesh ref={projectileRef} position={startPos}>
-        <sphereGeometry args={[1, 40, 40]} />
-        <meshStandardMaterial
-          ref={projectileMatRef}
-          map={projectileTextures.map}
-          emissiveMap={projectileTextures.emissiveMap}
-          emissive="#FF9F0A"
-          emissiveIntensity={0.24}
-          roughness={0.68}
-          metalness={0.18}
-        />
-      </mesh>
+      <group ref={projectileRef} position={startPos}>
+        <group rotation={[0, 0, projectileObliquityRad]}>
+          {/* Glowing Polar Spin-Axis Rod */}
+          <mesh>
+            <cylinderGeometry args={[0.026, 0.026, 2.75, 16]} />
+            <meshStandardMaterial
+              color="#FDE68A"
+              emissive="#F59E0B"
+              emissiveIntensity={1.35}
+              transparent
+              opacity={0.86}
+              roughness={0.25}
+            />
+          </mesh>
+          <mesh position={[0, 1.39, 0]}>
+            <coneGeometry args={[0.06, 0.15, 16]} />
+            <meshStandardMaterial
+              color="#FEF3C7"
+              emissive="#F59E0B"
+              emissiveIntensity={1.6}
+              transparent
+              opacity={0.92}
+            />
+          </mesh>
+
+          <group ref={projectileSpinRef}>
+            {cutaway ? (
+              <>
+                <mesh>
+                  <sphereGeometry args={[1, 40, 40, Math.PI / 2, Math.PI * 1.5]} />
+                  <meshStandardMaterial
+                    ref={projectileMatRef}
+                    map={projectileTextures.map}
+                    emissiveMap={projectileTextures.emissiveMap}
+                    emissive="#FF9F0A"
+                    emissiveIntensity={0.24}
+                    roughness={0.68}
+                    metalness={0.18}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                <mesh>
+                  <circleGeometry args={[1, 40, Math.PI / 2, Math.PI]} />
+                  <meshStandardMaterial
+                    color="#9A4824"
+                    emissive="#FF8800"
+                    emissiveIntensity={0.3}
+                    roughness={0.6}
+                    metalness={0.16}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                <mesh rotation={[0, -Math.PI / 2, 0]}>
+                  <circleGeometry args={[1, 40, -Math.PI / 2, Math.PI]} />
+                  <meshStandardMaterial
+                    color="#843C1D"
+                    emissive="#FF8800"
+                    emissiveIntensity={0.26}
+                    roughness={0.6}
+                    metalness={0.16}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                <mesh ref={projectileCoreRef}>
+                  <sphereGeometry args={[1, 36, 36]} />
+                  <meshStandardMaterial
+                    color="#E2E8F0"
+                    emissive="#F59E0B"
+                    emissiveIntensity={0.28}
+                    metalness={0.88}
+                    roughness={0.22}
+                  />
+                </mesh>
+              </>
+            ) : (
+              <mesh>
+                <sphereGeometry args={[1, 40, 40]} />
+                <meshStandardMaterial
+                  ref={projectileMatRef}
+                  map={projectileTextures.map}
+                  emissiveMap={projectileTextures.emissiveMap}
+                  emissive="#FF9F0A"
+                  emissiveIntensity={0.24}
+                  roughness={0.68}
+                  metalness={0.18}
+                />
+              </mesh>
+            )}
+          </group>
+        </group>
+      </group>
 
       {/* Shockwave flash */}
       <mesh ref={shockwaveRef} visible={false} rotation={[0, Math.PI / 2, 0]}>
@@ -581,11 +860,11 @@ function CollisionScene({
       </instancedMesh>
 
       <OrbitControls
-        target={[-1.6, 0.35, 0]}
+        target={[-2.15, 0.35, 0]}
         enableDamping
         dampingFactor={0.06}
         minDistance={3.2}
-        maxDistance={16}
+        maxDistance={18}
       />
     </>
   );
@@ -600,33 +879,71 @@ const REGIME_DOT_COLOR: Record<string, string> = {
 
 export function CollisionViewport3D(props: CollisionViewport3DProps) {
   const [replayNonce, setReplayNonce] = useState(0);
+  const [cutaway, setCutaway] = useState(false);
   const regime = props.prediction?.regime ?? "Analyzing";
   const dotClass = REGIME_DOT_COLOR[regime] ?? "bg-[#0071E3]";
 
+  useEffect(() => {
+    if (props.simRunId === 0) {
+      setReplayNonce(0);
+    }
+  }, [props.simRunId]);
+
   return (
-    <div className="relative h-[430px] lg:h-full min-h-[430px] w-full bg-[#0B0D14] select-none">
+    <div className="relative h-[300px] sm:h-[400px] lg:h-full min-h-[300px] sm:min-h-[400px] lg:min-h-0 w-full bg-[#0B0D14] select-none">
       <ViewportErrorBoundary>
         <Canvas
           dpr={[1, 2]}
-          camera={{ position: [-1.6, 2.2, 8.8], fov: 44 }}
+          camera={{ position: [-2.15, 2.15, 9.6], fov: 46 }}
           gl={{ antialias: true }}
         >
-          <CollisionScene {...props} replayNonce={replayNonce} />
+          <CollisionScene {...props} replayNonce={replayNonce} cutaway={cutaway} />
         </Canvas>
       </ViewportErrorBoundary>
 
-      {/* Top-left floating frosted dark pill */}
-      <div className="pointer-events-none absolute top-4 left-4 flex items-center gap-2 rounded-full bg-[#1D1D1F]/75 backdrop-blur-md border border-white/10 px-3.5 py-1.5 text-[12px] font-medium text-white">
-        <span className={`h-2 w-2 rounded-full ${dotClass}`} />
-        <span>{regime}</span>
-        <span className="text-white/45">·</span>
-        <span className="text-white/75 capitalize">
-          {props.simPhase === "post_impact"
-            ? "Post-Impact"
-            : props.simPhase === "approaching"
-              ? "Impact Approach"
-              : "Orbital Ready"}
-        </span>
+      {/* Top overlay: Regime status pill (left) + Cutaway View toggle (right) */}
+      <div className="pointer-events-none absolute top-3 inset-x-3 sm:top-4 sm:inset-x-4 flex flex-wrap items-start justify-between gap-2">
+        <div className="flex items-center gap-2 rounded-full bg-[#1D1D1F]/75 backdrop-blur-md border border-white/10 px-3.5 py-1.5 text-[12px] font-medium text-white">
+          <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+          <span>{regime}</span>
+          <span className="text-white/45">·</span>
+          <span className="text-white/75 capitalize">
+            {props.simPhase === "post_impact"
+              ? "Post-Impact"
+              : props.simPhase === "approaching"
+                ? "Impact Approach"
+                : "Orbital Ready"}
+          </span>
+        </div>
+
+        <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+          <button
+            type="button"
+            aria-pressed={cutaway}
+            onClick={() => setCutaway((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-full backdrop-blur-md border px-3.5 py-1.5 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5AC8FA]/60 ${
+              cutaway
+                ? "bg-[#0071E3]/85 border-[#5AC8FA]/50 text-white shadow-sm"
+                : "bg-[#1D1D1F]/75 hover:bg-[#1D1D1F]/90 border-white/15 text-white/90"
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span>Cutaway View</span>
+          </button>
+
+          {cutaway && (
+            <div className="pointer-events-none flex items-center gap-2.5 rounded-full bg-[#1D1D1F]/70 backdrop-blur-md border border-white/10 px-3 py-1 text-[10px] font-medium text-white/80">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-[#D8DEE9] ring-1 ring-[#F59E0B]/70" />
+                <span>Iron Core</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-[#FF5E1A]" />
+                <span>Silicate Mantle</span>
+              </span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Bottom-left subtle camera hint */}
